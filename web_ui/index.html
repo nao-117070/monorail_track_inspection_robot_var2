@@ -31,56 +31,58 @@
     </div>
 
     <script>
-        // ★ 基準回転速度（ここを変更するだけで送信値・ボタン表示が一括で変わります）
         const BASE_RPM = 4361;
 
-        // 画面読み込み時にボタンのテキストを自動更新
         document.getElementById('btnForward').innerText = `前進 (${BASE_RPM} RPM)`;
         document.getElementById('btnBackward').innerText = `後退 (-${BASE_RPM} RPM)`;
 
-        // 1. ROSBridgeサーバーへ接続 (ミニPCのIPアドレス)
-        var ros = new ROSLIB.Ros({
-            url : 'ws://192.168.1.20:9090'
+        const statusElement = document.getElementById('status');
+        const ros = new ROSLIB.Ros({
+            url: 'ws://192.168.1.20:9090'
         });
 
         ros.on('connection', function() {
-            document.getElementById('status').innerText = 'Connected';
-            document.getElementById('status').style.color = 'green';
-        });
-        ros.on('error', function(error) {
-            console.log('Error connecting to websocket server: ', error);
+            statusElement.innerText = 'Connected';
+            statusElement.style.color = 'green';
         });
 
-        // 2. 指令配信用 (Publisher)
-        var cmdTopic = new ROSLIB.Topic({
-            ros : ros,
-            name : '/cmd_rpm',
-            messageType : 'std_msgs/Int16'
+        ros.on('error', function(error) {
+            console.error('Error connecting to websocket server:', error);
+        });
+
+        ros.on('close', function() {
+            statusElement.innerText = 'Disconnected';
+            statusElement.style.color = 'red';
+        });
+
+        const cmdTopic = new ROSLIB.Topic({
+            ros: ros,
+            name: '/cmd_rpm',
+            messageType: 'std_msgs/Int16'
         });
 
         function sendCmd(rpm) {
-            var msg = new ROSLIB.Message({ data: rpm });
+            const msg = new ROSLIB.Message({ data: rpm });
             cmdTopic.publish(msg);
         }
 
-        // 3. センサデータ受信用 (Subscriber)
-        var sensorTopic = new ROSLIB.Topic({
-            ros : ros,
-            name : '/sensor_data',
-            messageType : 'std_msgs/Int16MultiArray'
+        const sensorTopic = new ROSLIB.Topic({
+            ros: ros,
+            name: '/sensor_data',
+            messageType: 'std_msgs/Int16MultiArray'
         });
 
         sensorTopic.subscribe(function(message) {
             const data = message.data;
+            if (!data || data.length < 8) {
+                console.warn('Invalid sensor data:', data);
+                return;
+            }
 
-            // ポテンショメータの値（data[0]〜[3]）をそれぞれ100で割る
-            const pot0 = data[0] / 100;
-            const pot1 = data[1] / 100;
-            const pot2 = data[2] / 100;
-            const pot3 = data[3] / 100;
-
-            document.getElementById('potData').innerText = `${pot0}, ${pot1}, ${pot2}, ${pot3}`;
-            document.getElementById('rpmData').innerText = `${data[4]}, ${data[5]}, ${data[6]}, ${data[7]}`;
+            document.getElementById('potData').innerText =
+                `${data[0] / 100}, ${data[1] / 100}, ${data[2] / 100}, ${data[3] / 100}`;
+            document.getElementById('rpmData').innerText =
+                `${data[4]}, ${data[5]}, ${data[6]}, ${data[7]}`;
         });
     </script>
 </body>
