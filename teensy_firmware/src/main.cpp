@@ -7,7 +7,7 @@
 #include <USBHost_t36.h>
 
 // モーター速度制御器のゲインと制御周期 (1 ms)
-const GainParams speedLoopGain = {3, 0.3, 0.5};
+const GainParams speedLoopGain = {2.5, 0,0};
 const double controlIntervalMs = 1.0;
 const int controllerNodeId = 1;
 const int canBusBaud = 1000000;
@@ -48,6 +48,12 @@ Metro statusTimer(100);    // 0.1秒(100ms)周期
 BusLink busBridge(controllerNodeId);
 DriveController driveControl(busBridge, controlIntervalMs);
 IntervalTimer updateTimer;
+IntervalTimer serialUpdateTimer;
+volatile bool serialOutputDue = false;
+
+void markSerialOutputDue() {
+  serialOutputDue = true;
+}
 
 // 基準RPMに、ポテンショメータの中央からの偏差に応じた補正を加える。
 // 角度を範囲内に制限し、中央を0・両端を-1/+1とする正規化誤差を求める。
@@ -105,6 +111,8 @@ void setup() {
   }
   // 制御器の周期処理を1 ms間隔で実行する
   updateTimer.begin(DriveController::interruptHandler, controlIntervalMs * 1000);
+  // シリアル出力要求を10 ms間隔で設定する（出力自体はloop内で行う）
+  serialUpdateTimer.begin(markSerialOutputDue, 10000);
   
   delay(1000);
   Serial.println("==========================================");
@@ -132,19 +140,26 @@ void loop() {
         id, calculateTargetRpm(potentiometerAngle, targetMotorRpm));
   }
 
-  // 0.1秒ごとに4台分の角度とRPMをPCへバイナリ送信し、同じ値をシリアル表示する
+  // 0.1秒ごとに4台分の角度とRPMをPCへバイナリ送信する
   if (statusTimer.check()) {
     const SensorData sendData = readSensorData();
 
     Udp.beginPacket(pc_ip, 8888);
     Udp.write((const uint8_t*)&sendData, sizeof(SensorData));
     Udp.endPacket();
+  }
 
+  // 10 msタイマー割り込みで立ったフラグをloop内で処理してシリアル出力する
+  noInterrupts();
+  const bool shouldPrintSerial = serialOutputDue;
+  serialOutputDue = false;
+  interrupts();
+  if (shouldPrintSerial) {
     Serial.print(millis());
     Serial.print(",");
     Serial.print(calculateTargetRpm(
       readPotAngle(potentiometerPins[3]), targetMotorRpm));
     Serial.print(",");
-    Serial.println(sendData.motorRpms[3]);
+    Serial.println(driveControl.getRpm(4));
   }
 }

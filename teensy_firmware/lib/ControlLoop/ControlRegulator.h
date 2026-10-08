@@ -14,9 +14,9 @@ class ControlRegulator {
     GainParams gain = {0.0, 0.0, 0.0};
     double cycle;
     double minLimit, maxLimit;
-    double prop = 0, deriv = 0;
-    double pre_error = 0, pre_prop = 0;
-    double low_pass_deriv_ = 0;
+    double pre_error = 0;
+    double filtered_derivative_ = 0;
+    double previous_filtered_derivative_ = 0;
     double output = 0;
     double lowPassFilterCoefficient = 8;
 
