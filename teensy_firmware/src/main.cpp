@@ -7,7 +7,7 @@
 #include <USBHost_t36.h>
 
 // モーター速度制御器のゲインと制御周期 (1 ms)
-const GainParams speedLoopGain = {2.5, 0,0};
+const GainParams speedLoopGain = {8, 0.05,0.2};
 const double controlIntervalMs = 1.0;
 const int controllerNodeId = 1;
 const int canBusBaud = 1000000;
@@ -128,17 +128,19 @@ void loop() {
     Udp.read((char*)&cmd, sizeof(CmdData));
     targetMotorRpm = cmd.baseTargetRpm;
     
-    Serial.print("[RX (受信)] PCからの回転指示: ");
-    Serial.println(targetMotorRpm);
+    // Serial.print("[RX (受信)] PCからの回転指示: ");
+    // Serial.println(targetMotorRpm);
   } else if (packetSize > 0) {
     Udp.flush();
   }
   // 各ポテンショメータの角度に応じて、対応するモーターの目標RPMを更新する
-  for (uint8_t id = 1; id <= 4; ++id) {
-    const double potentiometerAngle = readPotAngle(potentiometerPins[id - 1]);
-    driveControl.setTargetSpeed(
-        id, calculateTargetRpm(potentiometerAngle, targetMotorRpm));
-  }
+  // for (uint8_t id = 1; id <= 4; ++id) {
+  //   const double potentiometerAngle = readPotAngle(potentiometerPins[id - 1]);
+  //   driveControl.setTargetSpeed(
+  //       id, calculateTargetRpm(potentiometerAngle, targetMotorRpm));
+  // }
+
+      driveControl.setTargetSpeed(4, targetMotorRpm);
 
   // 0.1秒ごとに4台分の角度とRPMをPCへバイナリ送信する
   if (statusTimer.check()) {
@@ -157,8 +159,9 @@ void loop() {
   if (shouldPrintSerial) {
     Serial.print(millis());
     Serial.print(",");
-    Serial.print(calculateTargetRpm(
-      readPotAngle(potentiometerPins[3]), targetMotorRpm));
+    // Serial.print(calculateTargetRpm(
+    //   readPotAngle(potentiometerPins[3]), targetMotorRpm));
+    Serial.print(targetMotorRpm);
     Serial.print(",");
     Serial.println(driveControl.getRpm(4));
   }
