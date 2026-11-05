@@ -13,11 +13,13 @@ const int controllerNodeId = 1;
 const int canBusBaud = 1000000;
 
 const uint8_t potentiometerPins[4] = {14, 15, 16, 17};
-// アナログ入力値 0～4095 をこの角度範囲に換算する
-const double potMinAngle = 109.82;
-const double potMaxAngle = 110.60;
-// ポテンショメータ角度の最大偏差時に、基準RPMを最大±30%補正する
-const float targetRpmGain = 0.3f;
+// ポテンショメータの全可動域を0～220度として扱う
+const double potAngleRange = 220.0;
+const double potCenterAngle = 110.0;
+// 仮のポテンショメータPIDゲイン。調整時はRPM補正量の単位に注意する
+const double potKp = 100.0; // RPM/degree
+const double potKi = 0.0;  // RPM/(degree * second)
+const double potKd = 0.0;  // RPM * second/degree
 const double potAnalogMax = 4095.0;
 
 // ---------- ネットワーク設定 ----------
@@ -44,39 +46,54 @@ struct SensorData {
 // ----------------------------------------
 
 int16_t targetMotorRpm = 0;
+int16_t motorTargetRpms[4] = {};
 Metro statusTimer(100);    // 0.1秒(100ms)周期
 BusLink busBridge(controllerNodeId);
 DriveController driveControl(busBridge, controlIntervalMs);
 IntervalTimer updateTimer;
 IntervalTimer serialUpdateTimer;
 volatile bool serialOutputDue = false;
+uint32_t lastPotUpdateUs = 0;
+
+struct PotPidState {
+  double integral = 0.0;
+  double previousError = 0.0;
+  bool hasPreviousError = false;
+};
+
+PotPidState potPidStates[4];
 
 void markSerialOutputDue() {
   serialOutputDue = true;
 }
 
-// 基準RPMに、ポテンショメータの中央からの偏差に応じた補正を加える。
-// 角度を範囲内に制限し、中央を0・両端を-1/+1とする正規化誤差を求める。
-// 最後に基準RPM × (1 + ゲイン × 誤差) として補正し、整数RPMに丸める。
-int16_t calculateTargetRpm(double potAngle, int16_t baseRpm) {
-  // 範囲外のセンサー値でも補正率が想定範囲を超えないようにする
-  const double clampedAngle = constrain(potAngle, potMinAngle, potMaxAngle);
-  // 入力角度範囲の中心と、中心から端までの角度幅
-  const double potCenterAngle = (potMinAngle + potMaxAngle) / 2.0;
-  const double normalizedError =
-      (clampedAngle - potCenterAngle) /
-      ((potMaxAngle - potMinAngle) / 2.0);
-  // 誤差が-1/+1のとき基準RPMをそれぞれ-30%/+30%補正する
-  const double targetRpm =
-      static_cast<double>(baseRpm) * (1.0 + targetRpmGain * normalizedError);
+// 目標角度から現在角度を引いた偏角をPIDでRPM補正量に変換する
+int16_t calculateTargetRpm(double potAngle, int16_t baseRpm, uint8_t id,
+                           double deltaTimeSeconds) {
+  PotPidState &state = potPidStates[id - 1];
+  const double error = potCenterAngle - potAngle;
+  state.integral += error * deltaTimeSeconds;
 
-  return static_cast<int16_t>(round(targetRpm));
+  double derivative = 0.0;
+  if (state.hasPreviousError && deltaTimeSeconds > 0.0) {
+    derivative = (error - state.previousError) / deltaTimeSeconds;
+  }
+  state.previousError = error;
+  state.hasPreviousError = true;
+
+  const double rpmCorrection =
+      potKp * error + potKi * state.integral + potKd * derivative;
+  const double targetRpm = static_cast<double>(baseRpm) + rpmCorrection;
+  const double boundedTargetRpm =
+      constrain(targetRpm, static_cast<double>(INT16_MIN),
+                static_cast<double>(INT16_MAX));
+  return static_cast<int16_t>(round(boundedTargetRpm));
 }
 
 double readPotAngle(uint8_t potPin) {
-  // ADC値を0～1に正規化し、ポテンショメータの角度範囲へ線形変換する
-  const double normalized = (double)analogRead(potPin) / potAnalogMax;
-  return potMinAngle + normalized * (potMaxAngle - potMinAngle);
+  // ADC値をポテンショメータの0～220度の可動域に換算する
+  return (static_cast<double>(analogRead(potPin)) / potAnalogMax) *
+         potAngleRange;
 }
 
 SensorData readSensorData() {
@@ -118,6 +135,7 @@ void setup() {
   Serial.println("==========================================");
   Serial.println("  Teensy UDP Binary Node Started");
   Serial.println("==========================================");
+  Serial.println("time_ms,pot4_angle_deg,motor4_target_rpm,motor4_current_rpm");
 }
 
 void loop() {
@@ -133,14 +151,21 @@ void loop() {
   } else if (packetSize > 0) {
     Udp.flush();
   }
-  // 各ポテンショメータの角度に応じて、対応するモーターの目標RPMを更新する
-  // for (uint8_t id = 1; id <= 4; ++id) {
-  //   const double potentiometerAngle = readPotAngle(potentiometerPins[id - 1]);
-  //   driveControl.setTargetSpeed(
-  //       id, calculateTargetRpm(potentiometerAngle, targetMotorRpm));
-  // }
-
-      driveControl.setTargetSpeed(4, targetMotorRpm);
+  // 約1 msごとに各ポテンショメータを読み、対応するモーターの目標RPMを更新する
+  const uint32_t nowUs = micros();
+  const uint32_t elapsedUs = nowUs - lastPotUpdateUs;
+  if (elapsedUs >= 1000) {
+    lastPotUpdateUs = nowUs;
+    const double deltaTimeSeconds = elapsedUs / 1000000.0;
+    for (uint8_t id = 1; id <= 4; ++id) {
+      const double potentiometerAngle =
+          readPotAngle(potentiometerPins[id - 1]);
+      motorTargetRpms[id - 1] =
+          calculateTargetRpm(potentiometerAngle, targetMotorRpm, id,
+                             deltaTimeSeconds);
+      driveControl.setTargetSpeed(id, motorTargetRpms[id - 1]);
+    }
+  }
 
   // 0.1秒ごとに4台分の角度とRPMをPCへバイナリ送信する
   if (statusTimer.check()) {
@@ -159,9 +184,9 @@ void loop() {
   if (shouldPrintSerial) {
     Serial.print(millis());
     Serial.print(",");
-    // Serial.print(calculateTargetRpm(
-    //   readPotAngle(potentiometerPins[3]), targetMotorRpm));
-    Serial.print(targetMotorRpm);
+    Serial.print(readPotAngle(potentiometerPins[3]), 2);
+    Serial.print(",");
+    Serial.print(motorTargetRpms[3]);
     Serial.print(",");
     Serial.println(driveControl.getRpm(4));
   }
