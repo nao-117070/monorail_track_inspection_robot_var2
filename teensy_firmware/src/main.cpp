@@ -44,17 +44,18 @@ struct CmdData {
   int16_t baseTargetRpm;
 };
 
-// 送信: Teensy -> PC (int16_t × 8個 = 16バイト)。詰め物なしで送受信する
+// 送信: Teensy -> PC (int16_t × 12個 = 24バイト)。詰め物なしで送受信する
 struct SensorData {
-  int16_t potAngles[4]; // ポテンショメータ角度 (0.01度単位、4個)
-  int16_t motorRpms[4]; // モータ回転数 (4個)
+  int16_t potAngles[4];   // ポテンショメータ角度 (0.01度単位、4個)
+  int16_t motorRpms[4];   // 現在のモータ回転数 (4個)
+  int16_t targetRpms[4];  // 各モータの目標回転数 (4個)
 };
 #pragma pack(pop)
 // ----------------------------------------
 
 int16_t targetMotorRpm = 0;
 int16_t motorTargetRpms[4] = {};
-Metro statusTimer(100);    // 0.1秒(100ms)周期
+Metro statusTimer(10);    // 0.01秒(100ms)周期
 BusLink busBridge(controllerNodeId);
 DriveController driveControl(busBridge, controlIntervalMs);
 IntervalTimer updateTimer;
@@ -188,6 +189,7 @@ SensorData readSensorData() {
     // 角度を0.01度単位の整数にして、RPMとともに送信用データへ格納する
     data.potAngles[id - 1] = static_cast<int16_t>(round(potentiometerAngle * 100.0));
     data.motorRpms[id - 1] = driveControl.getRpm(id);
+    data.targetRpms[id - 1] = motorTargetRpms[id - 1];
   }
   return data;
 }
