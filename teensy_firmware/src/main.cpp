@@ -5,9 +5,13 @@
 #include <NativeEthernetUdp.h>
 #include <Metro.h>
 #include <USBHost_t36.h>
+#include <string.h>
+
+// Set to 0 to disable the serial-driven potentiometer gain test harness.
+#define ENABLE_POT_GAIN_TEST 1
 
 // モーター速度制御器のゲインと制御周期 (1 ms)
-const GainParams speedLoopGain = {8, 0.05,0.2};
+const GainParams speedLoopGain = {8, 0.05,0.2};//kp=8,ki=0.05,kd=0.2
 const double controlIntervalMs = 1.0;
 const int controllerNodeId = 1;
 const int canBusBaud = 1000000;
@@ -16,8 +20,11 @@ const uint8_t potentiometerPins[4] = {14, 15, 16, 17};
 // ポテンショメータの全可動域を0～220度として扱う
 const double potAngleRange = 220.0;
 const double potCenterAngle = 110.0;
+// 実機の機械的制限に合わせて設定する。0, 0の間はステップ試験を実行しない
+const double potTestMechanicalMinAngle = 107.6;
+const double potTestMechanicalMaxAngle = 126.7;
 // 仮のポテンショメータPIDゲイン。調整時はRPM補正量の単位に注意する
-const double potKp = 100.0; // RPM/degree
+const double potKp = 15.46; // RPM/degree
 const double potKi = 0.0;  // RPM/(degree * second)
 const double potKd = 0.0;  // RPM * second/degree
 const double potAnalogMax = 4095.0;
@@ -62,10 +69,28 @@ struct PotPidState {
 };
 
 PotPidState potPidStates[4];
+#if ENABLE_POT_GAIN_TEST
+bool potTestMode = false;
+double potTestAngle = potCenterAngle;
+char serialCommandBuffer[32];
+uint8_t serialCommandLength = 0;
+bool serialCommandOverflow = false;
+#endif
 
 void markSerialOutputDue() {
   serialOutputDue = true;
 }
+
+#if ENABLE_POT_GAIN_TEST
+void resetPotPidState(uint8_t id, double error) {
+  PotPidState &state = potPidStates[id - 1];
+  state.integral = 0.0;
+  state.previousError = error;
+  state.hasPreviousError = true;
+}
+#endif
+
+double readPotAngle(uint8_t potPin);
 
 // 目標角度から現在角度を引いた偏角をPIDでRPM補正量に変換する
 int16_t calculateTargetRpm(double potAngle, int16_t baseRpm, uint8_t id,
@@ -89,6 +114,66 @@ int16_t calculateTargetRpm(double potAngle, int16_t baseRpm, uint8_t id,
                 static_cast<double>(INT16_MAX));
   return static_cast<int16_t>(round(boundedTargetRpm));
 }
+
+#if ENABLE_POT_GAIN_TEST
+void processSerialCommand(const char *command) {
+  if (strcmp(command, "TEST") == 0) {
+    potTestMode = true;
+    potTestAngle = potCenterAngle;
+    resetPotPidState(4, 0.0);
+  } else if (strcmp(command, "STEP1") == 0 ||
+             strcmp(command, "STEP2") == 0) {
+    if (!potTestMode) {
+      return;
+    }
+    if (potTestMechanicalMinAngle < 0.0 ||
+        potTestMechanicalMaxAngle > potAngleRange ||
+        potTestMechanicalMinAngle >= potCenterAngle ||
+        potTestMechanicalMaxAngle <= potCenterAngle ||
+        potTestMechanicalMinAngle >= potTestMechanicalMaxAngle) {
+      return;
+    }
+
+    potPidStates[3].integral = 0.0;
+    potTestAngle = strcmp(command, "STEP1") == 0
+                       ? potTestMechanicalMinAngle
+                       : potTestMechanicalMaxAngle;
+  } else if (strcmp(command, "CENTER") == 0) {
+    if (!potTestMode) {
+      return;
+    }
+
+    potTestAngle = potCenterAngle;
+    resetPotPidState(4, 0.0);
+  } else if (strcmp(command, "REAL") == 0) {
+    potTestMode = false;
+    const double actualAngle = readPotAngle(potentiometerPins[3]);
+    resetPotPidState(4, potCenterAngle - actualAngle);
+  }
+}
+
+void readSerialCommands() {
+  while (Serial.available() > 0) {
+    const char character = static_cast<char>(Serial.read());
+    if (character == '\r') continue;
+
+    if (character == '\n') {
+      if (!serialCommandOverflow) {
+        serialCommandBuffer[serialCommandLength] = '\0';
+        processSerialCommand(serialCommandBuffer);
+      }
+      serialCommandLength = 0;
+      serialCommandOverflow = false;
+    } else if (!serialCommandOverflow) {
+      if (serialCommandLength < sizeof(serialCommandBuffer) - 1) {
+        serialCommandBuffer[serialCommandLength++] = character;
+      } else {
+        serialCommandOverflow = true;
+      }
+    }
+  }
+}
+#endif
 
 double readPotAngle(uint8_t potPin) {
   // ADC値をポテンショメータの0～220度の可動域に換算する
@@ -135,10 +220,17 @@ void setup() {
   Serial.println("==========================================");
   Serial.println("  Teensy UDP Binary Node Started");
   Serial.println("==========================================");
-  Serial.println("time_ms,pot4_angle_deg,motor4_target_rpm,motor4_current_rpm");
+#if ENABLE_POT_GAIN_TEST
+  Serial.println("# Commands: TEST, STEP1, STEP2, CENTER, REAL");
+#endif
+  Serial.println("time_ms,target_rpm,current_rpm");
 }
 
 void loop() {
+#if ENABLE_POT_GAIN_TEST
+  readSerialCommands();
+#endif
+
   // PCから2バイトの基準RPMを受信する。サイズが違うパケットは処理しない
   int packetSize = Udp.parsePacket();
   if (packetSize == sizeof(CmdData)) {
@@ -158,11 +250,18 @@ void loop() {
     lastPotUpdateUs = nowUs;
     const double deltaTimeSeconds = elapsedUs / 1000000.0;
     for (uint8_t id = 1; id <= 4; ++id) {
-      const double potentiometerAngle =
-          readPotAngle(potentiometerPins[id - 1]);
+      const double actualAngle = readPotAngle(potentiometerPins[id - 1]);
+#if ENABLE_POT_GAIN_TEST
+      const double controlAngle =
+          id == 4 && potTestMode ? potTestAngle : actualAngle;
+#else
+      const double controlAngle = actualAngle;
+#endif
       motorTargetRpms[id - 1] =
-          calculateTargetRpm(potentiometerAngle, targetMotorRpm, id,
-                             deltaTimeSeconds);
+          targetMotorRpm == 0
+              ? 0
+              : calculateTargetRpm(controlAngle, targetMotorRpm, id,
+                                   deltaTimeSeconds);
       driveControl.setTargetSpeed(id, motorTargetRpms[id - 1]);
     }
   }
@@ -183,8 +282,6 @@ void loop() {
   interrupts();
   if (shouldPrintSerial) {
     Serial.print(millis());
-    Serial.print(",");
-    Serial.print(readPotAngle(potentiometerPins[3]), 2);
     Serial.print(",");
     Serial.print(motorTargetRpms[3]);
     Serial.print(",");
