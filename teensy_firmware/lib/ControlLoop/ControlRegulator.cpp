@@ -19,16 +19,20 @@ void ControlRegulator::setDerivativeFilter(double coeff) {
 }
 
 double ControlRegulator::compute(double error) {
-    prop = (error - pre_error);
-    deriv = (prop - pre_prop);
-    low_pass_deriv_ += deriv / lowPassFilterCoefficient;
+    const double error_change = error - pre_error;
+    const double error_derivative = cycle > 0 ? error_change / cycle : 0.0;
+    filtered_derivative_ +=
+        (error_derivative - filtered_derivative_) / lowPassFilterCoefficient;
+    const double derivative_change =
+        filtered_derivative_ - previous_filtered_derivative_;
 
-    output += gain.Kp * prop + gain.Ki * error * cycle + gain.Kd * low_pass_deriv_;
+    output += gain.Kp * error_change + gain.Ki * error * cycle +
+              gain.Kd * derivative_change;
 
     if (output > maxLimit || output < minLimit) output -= gain.Ki * error * cycle;
 
     pre_error = error;
-    pre_prop = prop;
+    previous_filtered_derivative_ = filtered_derivative_;
 
     return saturate(output, minLimit, maxLimit);
 }
