@@ -109,7 +109,9 @@ int16_t calculateTargetRpm(double potAngle, int16_t baseRpm, uint8_t id,
 
   const double rpmCorrection =
       potKp * error + potKi * state.integral + potKd * derivative;
-  const double targetRpm = static_cast<double>(baseRpm) + rpmCorrection;
+  const double direction = baseRpm < 0 ? -1.0 : 1.0;
+  const double targetRpm =
+      static_cast<double>(baseRpm) + direction * rpmCorrection;
   const double boundedTargetRpm =
       constrain(targetRpm, static_cast<double>(INT16_MIN),
                 static_cast<double>(INT16_MAX));

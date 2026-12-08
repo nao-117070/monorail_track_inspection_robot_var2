@@ -1,5 +1,11 @@
 #include <DriveController.h>
 
+namespace {
+int motorDirectionGain(uint8_t id) {
+    return (id == 1 || id == 3) ? -1 : 1;
+}
+}
+
 DriveController *DriveController::instance = nullptr;
 
 DriveController::DriveController(BusLink &commBus, double control_cycle)
@@ -70,14 +76,14 @@ int16_t DriveController::computePower(uint8_t id) {
     int control_value = (int16_t)speedLoop[id - 1].compute(error) + desiredStateList[id - 1].offset_current;
     if (motorType[id - 1] == DRIVE_M3508) control_value = std::clamp(control_value, -MAX_CURRENT_M3508, MAX_CURRENT_M3508);
     if (motorType[id - 1] == DRIVE_M2006) control_value = std::clamp(control_value, -MAX_CURRENT_M2006, MAX_CURRENT_M2006);
-    return control_value;
+    return control_value * motorDirectionGain(id);
 }
 
 void DriveController::updatePosition(uint8_t id) {
     int32_t diff = motorStateList[id - 1].angle - motorStateList[id - 1].previous_angle;
     if (diff < -(ENCODER_RESOLUTION / 2)) diff += ENCODER_RESOLUTION;
     else if (diff > (ENCODER_RESOLUTION / 2)) diff -= ENCODER_RESOLUTION;
-    motorStateList[id - 1].position += diff;
+    motorStateList[id - 1].position += diff * motorDirectionGain(id);
     motorStateList[id - 1].previous_angle = motorStateList[id - 1].angle;
 }
 
@@ -85,7 +91,8 @@ void DriveController::readMotorState(uint8_t id) {
     uint8_t read_data[8];
     commBus.readFrame(0x200 + id, read_data);
     motorStateList[id - 1].angle = (read_data[0] << 8) + read_data[1];
-    motorStateList[id - 1].rpm = (read_data[2] << 8) + read_data[3];
+    int16_t rpm = (read_data[2] << 8) + read_data[3];
+    motorStateList[id - 1].rpm = rpm * motorDirectionGain(id);
     motorStateList[id - 1].current = (read_data[4] << 8) + read_data[5];
     motorStateList[id - 1].temperature = read_data[6];
     updatePosition(id);
