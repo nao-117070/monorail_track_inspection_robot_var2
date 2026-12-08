@@ -20,7 +20,7 @@ class UDPBridgeNode(Node):
         self.sock.bind((self.pc_ip, self.pc_port))
         
         # ROS 2 Publisher (センサデータ用) & Subscriber (指令値用)
-        # センサデータは [pot0, pot1, pot2, pot3, rpm0, rpm1, rpm2, rpm3] の8要素
+        # センサデータは [pot0..3, rpm0..3, target_rpm0..3] の12要素
         self.sensor_pub = self.create_publisher(Int16MultiArray, '/sensor_data', 10)
         self.cmd_sub = self.create_subscription(Int16, '/cmd_rpm', self.cmd_callback, 10)
         
@@ -42,13 +42,13 @@ class UDPBridgeNode(Node):
     def receive_udp(self):
         while True:
             try:
-                # 2. Teensyからのバイナリデータを受信 (16バイト)
+                # 2. Teensyからのバイナリデータを受信 (24バイト)
                 data, addr = self.sock.recvfrom(1024)
                 
-                if len(data) == 16: # int16_t(2バイト) × 8個 = 16バイト
+                if len(data) == 24: # int16_t(2バイト) × 8個 = 16バイト
                     # バイナリデータをアンパック (8個のint16_t)
                     # '<8h' はリトルエンディアンで8個のshortを意味します
-                    unpacked_data = struct.unpack('<8h', data)
+                    unpacked_data = struct.unpack('<12h', data)
                     
                     # ROS 2 トピックとしてパブリッシュ
                     msg = Int16MultiArray()

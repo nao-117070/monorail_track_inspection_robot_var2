@@ -24,7 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'udp_node = monorail_bridge.udp_node:main'
+            'udp_node = monorail_bridge.udp_node:main',
+            'drive_logger_node = monorail_bridge.drive_logger_node:main',
         ],
     },
 )
